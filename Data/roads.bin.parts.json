@@ -1,0 +1,10 @@
+{
+ "name": "roads.bin",
+ "encoding": "gzip",
+ "originalSize": 43701983,
+ "totalSize": 13533105,
+ "chunkSize": 15728640,
+ "parts": [
+  "roads.bin.part000.bin"
+ ]
+}
