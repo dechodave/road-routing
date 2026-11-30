@@ -40,6 +40,9 @@ export const CATEGORY_ORDER: RoadCategory[] = [
  * Assumed travel speed per category, in km/h. Routing turns these into a travel time for
  * every edge (`length / speed`), so they are the only thing that decides what "fastest"
  * means. Overridable per deployment — see `roadSpeedsKph` in src/main.config.ts.
+ *
+ * `ferry` only prices crossings without a timetabled time in the graph's ferry table;
+ * those with one use it (see Router.setSpeeds). 0 still switches every ferry off.
  */
 export const DEFAULT_SPEEDS_KPH: Record<RoadCategory, number> = {
   motorway: 110,

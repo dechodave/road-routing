@@ -125,7 +125,13 @@ describe("Router", () => {
   });
 
   it("charges the junction penalty, and only at real junctions", () => {
-    const { adjStart } = buildAdjacency(graph);
+    const { adjStart, adjNode } = buildAdjacency(graph);
+    // Segments meeting at a node, not counting a loop back to the node itself.
+    const degree = (node: number) => {
+      let d = 0;
+      for (let i = adjStart[node]; i < adjStart[node + 1]; i++) if (adjNode[i] !== node) d++;
+      return d;
+    };
     const route = router.route(snap("paris").node, snap("milan").node)!;
 
     // Only nodes where three or more segments meet are junctions; a degree-2 node is just
@@ -135,7 +141,7 @@ describe("Router", () => {
     let uncharged = 0;
     for (let i = 1; i < route.nodes.length - 1; i++) {
       const node = route.nodes[i];
-      if (adjStart[node + 1] - adjStart[node] >= 3) expected++;
+      if (degree(node) >= 3) expected++;
       else uncharged++;
     }
     expect(expected + uncharged).toBe(route.nodes.length - 2);
@@ -245,6 +251,37 @@ describe("Router", () => {
 
     // A factor of 1 switches the whole thing off.
     expect(urbanSpeedFactorFor(10, { ...costs, urbanSpeedFactor: 1 })).toBe(1);
+  });
+
+  it("prices timetabled ferries at their crossing time, not the ferry speed", () => {
+    const timed = graph.ferries.filter((f) => f.minutes !== undefined);
+    expect(timed.length).toBeGreaterThan(0);
+    for (const f of timed) {
+      expect(router.secondsForEdge(f.edge)).toBeCloseTo(f.minutes! * 60, 3);
+    }
+    // The ferry speed is no longer what decides them...
+    router.setSpeeds({ ...DEFAULT_SPEEDS_KPH, ferry: 5 });
+    for (const f of timed) expect(router.secondsForEdge(f.edge)).toBeCloseTo(f.minutes! * 60, 3);
+    // ... but zero still switches them off.
+    router.setSpeeds({ ...DEFAULT_SPEEDS_KPH, ferry: 0 });
+    for (const f of timed) expect(router.secondsForEdge(f.edge)).toBe(Infinity);
+    router.setSpeeds(DEFAULT_SPEEDS_KPH);
+  });
+
+  it("keeps the heuristic admissible when a timetabled crossing beats every road", () => {
+    // Slow every road right down: the Channel Tunnel (~88 km/h) is now far faster than
+    // anything in the table, and the heuristic has to allow for it or it overestimates.
+    const slow = Object.fromEntries(
+      Object.keys(DEFAULT_SPEEDS_KPH).map((k) => [k, 20]),
+    ) as typeof DEFAULT_SPEEDS_KPH;
+    router.setSpeeds(slow);
+    expect(router.fastestMetresPerSecond).toBeGreaterThan(20 / 3.6);
+    const london = router.nearestNode(-0.1276, 51.5072)!.node;
+    const paris = snap("paris").node;
+    const withHeuristic = router.route(london, paris)!;
+    const exhaustive = router.route(london, paris, { useHeuristic: false })!;
+    router.setSpeeds(DEFAULT_SPEEDS_KPH);
+    expect(withHeuristic.seconds).toBeCloseTo(exhaustive.seconds, 1);
   });
 
   it("treats a speed of zero as impassable", () => {

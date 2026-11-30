@@ -80,6 +80,8 @@ const URBAN_CATEGORIES: readonly RoadCategory[] = ["primary", "secondary", "tert
 
 /**
  * A node is only charged the junction penalty if at least three segments meet there.
+ * Loops (a segment that starts and ends at the same node) are not counted: they would
+ * make a plain bend look like a junction. Version-3 files no longer contain them.
  *
  * A degree-2 node is not a junction, it is a vertex where a road happens to have been
  * split, and charging it would penalise a road for being drawn in more pieces. This
@@ -241,6 +243,8 @@ export class Router {
   private readonly adjNode: Uint32Array;
   private readonly adjEdge: Uint32Array;
   private readonly categories: Uint8Array;
+  /** Segments meeting at each node, not counting loops back to the same node. */
+  private readonly degree: Uint32Array;
 
   /** Traversal time per edge; `Infinity` for categories that are switched off. */
   private readonly edgeSeconds: Float32Array;
@@ -270,6 +274,14 @@ export class Router {
     this.adjNode = adjacency.adjNode;
     this.adjEdge = adjacency.adjEdge;
     this.categories = edgeCategories(graph);
+    this.degree = new Uint32Array(graph.nodeCount);
+    for (let n = 0; n < graph.nodeCount; n++) {
+      let d = 0;
+      for (let i = this.adjStart[n]; i < this.adjStart[n + 1]; i++) {
+        if (this.adjNode[i] !== n) d++;
+      }
+      this.degree[n] = d;
+    }
 
     this.edgeSeconds = new Float32Array(graph.edgeCount);
     this.nodeSeconds = new Float32Array(graph.nodeCount);
@@ -285,6 +297,11 @@ export class Router {
   /**
    * Re-price every edge and junction. A speed of zero or less makes that category
    * impassable, which is how a deployment switches ferries (or anything else) off.
+   *
+   * Ferries with a timetabled crossing time (the graph's ferry table) are priced at that
+   * time rather than at the ferry speed: one speed cannot fit both a 35-minute Channel
+   * Tunnel shuttle and a 7-hour North Sea crossing. The ferry speed still applies to any
+   * ferry without a listed time, and setting it to 0 still switches all ferries off.
    */
   setSpeeds(speeds: SpeedTable, costs: RoutingCosts = this.costs): void {
     this.costs = costs;
@@ -325,11 +342,24 @@ export class Router {
       routable[edgeV[e]] = 1;
     }
 
+    const ferryCategory = CATEGORY_ORDER.indexOf("ferry");
+    for (const ferry of this.graph.ferries) {
+      const e = ferry.edge;
+      const minutes = ferry.minutes;
+      if (minutes === undefined || !(minutes > 0)) continue;
+      if (e < 0 || e >= edgeCount || categories[e] !== ferryCategory) continue;
+      if (!(seconds[e] < Infinity)) continue; // ferries switched off
+      seconds[e] = minutes * 60;
+      // A timetabled crossing can beat every road speed in the table (the Channel Tunnel
+      // averages ~88 km/h). The heuristic must assume the fastest way to cover distance,
+      // so count it; edge length is never shorter than the straight line it covers.
+      this.metresPerSecond = Math.max(this.metresPerSecond, edgeLength[e] / seconds[e]);
+    }
+
     const penalty = Math.max(0, costs.junctionPenaltySeconds);
-    const { adjStart, nodeSeconds } = this;
+    const { degree, nodeSeconds } = this;
     for (let n = 0; n < this.graph.nodeCount; n++) {
-      const degree = adjStart[n + 1] - adjStart[n];
-      nodeSeconds[n] = degree >= JUNCTION_MIN_DEGREE ? penalty : 0;
+      nodeSeconds[n] = degree[n] >= JUNCTION_MIN_DEGREE ? penalty : 0;
     }
   }
 
@@ -617,12 +647,12 @@ export class Router {
     // Junctions *passed through*: the start and the destination are not driven through,
     // so neither is charged here. Counted from the degree rather than from a non-zero
     // penalty, so the count still reports honestly when the penalty is set to 0.
-    const { adjStart } = this;
+    const { degree } = this;
     let junctionSeconds = 0;
     let junctions = 0;
     for (let i = 1; i < nodes.length - 1; i++) {
       const node = nodes[i];
-      if (adjStart[node + 1] - adjStart[node] >= JUNCTION_MIN_DEGREE) junctions++;
+      if (degree[node] >= JUNCTION_MIN_DEGREE) junctions++;
       junctionSeconds += this.nodeSeconds[node];
     }
 

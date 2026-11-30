@@ -1,4 +1,8 @@
-// Loader for the RGR1 road-graph binary written by pmtiles_road_graph.py (format v2).
+// Loader for the RGR1 road-graph binary written by pmtiles_road_graph.py.
+//
+// Version 3 stores one `edge_category` byte per edge plus a small ferry table in the
+// header. Version 2 (dictionary-encoded kind / kind_detail / name / duration_min columns)
+// is still read, so an app update does not have to ship with a new data file.
 // Index/property arrays are zero-copy views into the fetched ArrayBuffer. Coordinates
 // and lengths are stored compactly and decoded once in tight loops (a few ms for
 // millions of points), so the public API is plain Float32Arrays.
@@ -8,6 +12,14 @@ import { fetchParts, isPartsManifestUrl } from "../map/parts.js";
 type Index = Uint8Array | Uint16Array | Uint32Array;
 type TypedArray = Index | Float32Array;
 type PropValue = string | number | boolean;
+
+/** A ferry or car-train edge with a known name and/or timetabled crossing time. */
+export interface FerryCrossing {
+  edge: number;
+  name?: string;
+  /** Crossing time in minutes, when known. */
+  minutes?: number;
+}
 
 export interface RoadGraph {
   nodeCount: number;
@@ -22,6 +34,15 @@ export interface RoadGraph {
   /** Edge i's shape is geomXY[2*geomStart[i] .. 2*geomStart[i+1]). Absent with --no-geometry. */
   geomStart?: Uint32Array;
   geomXY?: Float32Array;
+  /**
+   * Version 3: category of each edge, an index into `categoryNames` (the writer's order,
+   * which is not necessarily the draw order — see edgeCategories() in networkData.ts).
+   * Absent in version 2, where the category is derived from kind / kind_detail.
+   */
+  edgeCategory?: Uint8Array;
+  categoryNames?: string[];
+  /** Ferries with a name or crossing time; from the header (v3) or the prop columns (v2). */
+  ferries: FerryCrossing[];
   /** Dictionary-encoded properties: codes[key][edge] → 0 = missing, else values[key][code-1] */
   propCodes: Record<string, Index>;
   propValues: Record<string, PropValue[]>;
@@ -67,7 +88,9 @@ export function parseRoadGraph(buf: ArrayBuffer): RoadGraph {
 
   const headerLen = new DataView(buf).getUint32(4, true);
   const header = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 8, headerLen)));
-  if (header.version !== 2) throw new Error(`Unsupported road graph version ${header.version}`);
+  if (header.version !== 2 && header.version !== 3) {
+    throw new Error(`Unsupported road graph version ${header.version}`);
+  }
   const base: number = header.dataStart;
 
   /** Zero-copy view over one of the named buffers, or undefined if the file omits it. */
@@ -98,10 +121,25 @@ export function parseRoadGraph(buf: ArrayBuffer): RoadGraph {
     ? decodeCoords(required<Uint8Array>("geom_xy"), header.geomPointCount, scale)
     : undefined;
 
-  const propValues: Record<string, PropValue[]> = header.props;
+  const propValues: Record<string, PropValue[]> = header.props ?? {};
   const propCodes: Record<string, Index> = {};
   for (const key of Object.keys(propValues)) {
     propCodes[key] = required<Index>(`prop:${key}`);
+  }
+  const prop = (key: string, edge: number): PropValue | undefined => {
+    const code = propCodes[key]?.[edge];
+    return code ? propValues[key][code - 1] : undefined;
+  };
+
+  let edgeCategory: Uint8Array | undefined;
+  let categoryNames: string[] | undefined;
+  let ferries: FerryCrossing[];
+  if (header.version === 3) {
+    edgeCategory = required<Uint8Array>("edge_category");
+    categoryNames = header.categories;
+    ferries = header.ferries ?? [];
+  } else {
+    ferries = ferriesFromColumns(header.edgeCount, propCodes, prop);
   }
 
   return {
@@ -114,13 +152,36 @@ export function parseRoadGraph(buf: ArrayBuffer): RoadGraph {
     edgeLength,
     geomStart: view<Uint32Array>("edge_geom_start"),
     geomXY,
+    edgeCategory,
+    categoryNames,
+    ferries,
     propCodes,
     propValues,
-    prop(key, edge) {
-      const code = propCodes[key]?.[edge];
-      return code ? propValues[key][code - 1] : undefined;
-    },
+    prop,
   };
+}
+
+/** Version 2: the ferry table is spread over the name / duration_min columns. */
+function ferriesFromColumns(
+  edgeCount: number,
+  propCodes: Record<string, Index>,
+  prop: (key: string, edge: number) => PropValue | undefined,
+): FerryCrossing[] {
+  const names = propCodes.name;
+  const durations = propCodes.duration_min;
+  if (!names && !durations) return [];
+  const out: FerryCrossing[] = [];
+  for (let e = 0; e < edgeCount; e++) {
+    if (!(names?.[e]) && !(durations?.[e])) continue;
+    if (prop("kind", e) !== "ferry") continue;
+    const entry: FerryCrossing = { edge: e };
+    const name = prop("name", e);
+    if (typeof name === "string") entry.name = name;
+    const minutes = Number(prop("duration_min", e));
+    if (Number.isFinite(minutes) && minutes > 0) entry.minutes = minutes;
+    out.push(entry);
+  }
+  return out;
 }
 
 /**

@@ -24,7 +24,25 @@ export interface CategoryData {
   };
 }
 
+/** Each edge's category as an index into CATEGORY_ORDER (the draw order). */
 export function edgeCategories(g: RoadGraph): Uint8Array {
+  if (g.edgeCategory) {
+    // Version 3: the writer already decided; only its numbering has to be translated.
+    // A name the app does not know is drawn and routed as a minor road.
+    const minor = CATEGORY_ORDER.indexOf("minor");
+    const names = g.categoryNames ?? [];
+    const lookup = new Uint8Array(256).fill(minor);
+    names.forEach((name, i) => {
+      const c = CATEGORY_ORDER.indexOf(name as RoadCategory);
+      if (c >= 0) lookup[i] = c;
+    });
+    const src = g.edgeCategory;
+    const out = new Uint8Array(g.edgeCount);
+    for (let i = 0; i < g.edgeCount; i++) out[i] = lookup[src[i]];
+    return out;
+  }
+
+  // Version 2: derive it from the dictionary-encoded kind / kind_detail columns.
   const kindCodes = g.propCodes.kind;
   const detailCodes = g.propCodes.kind_detail;
   const kinds = g.propValues.kind ?? [];
