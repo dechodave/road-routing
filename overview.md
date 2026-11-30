@@ -40,10 +40,9 @@ The **JSON header** describes the file: the counts, the coordinate scale, the le
 | `edge_u`, `edge_v` | uint32 | The two junctions at each end of a segment |
 | `edge_len` | uint16 | Segment length in 10 m units (±5 m accuracy) |
 | `edge_len_overflow_*` | uint32 / float32 | Exact lengths for any segment over 655 km (currently none) |
-| `prop:kind` | uint8 | `major_road`, `highway`, `ferry` |
-| `prop:kind_detail` | uint8 | `motorway`, `trunk`, `primary`, `secondary`, `tertiary`, `*_link`, … |
-| `prop:name` | uint8 | Names of the ferry and shuttle routes |
-| `prop:duration_min` | uint8 | Crossing times for the ferry routes |
+| `edge_category` | uint8 | Road category per edge: motorway, trunk, primary, secondary, tertiary, minor, link or ferry (names listed in the header's `categories`) |
+
+Ferry names and crossing times are not stored per edge. They are in a small `ferries` table in the JSON header, one entry per crossing: `{ "edge": 123456, "name": "Dover-Calais", "minutes": 90 }`.
 
 ### Compression tricks
 
